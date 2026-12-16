@@ -1,7 +1,9 @@
 // UFT · API do Mercado de Cartas P2P (Arcanos da Tinta)
 // Endpoints: listar anúncios, preço sugerido, colocar à venda, comprar.
+// Comissão da loja: 30% sobre cada venda.
 import { hashToken, sb } from './_uft.js';
 
+const PLATFORM_FEE_PCT = 30; // Mestres da Tattoo fica com 30% de cada venda
 const BASE_PRICE = {
   comum: 100,
   rara: 300,
@@ -34,10 +36,14 @@ export default async function handler(req, res) {
       const listings = await sb(q);
       const brl = await usdToBrl();
       const enriched = (listings || []).map(function(l) {
+        const sellerAmount = Math.round(l.price_usd_cents * (1 - PLATFORM_FEE_PCT / 100));
         return {
           ...l,
           price_usd: (l.price_usd_cents / 100).toFixed(2),
           price_brl: ((l.price_usd_cents / 100) * brl).toFixed(2),
+          seller_amount_usd: (sellerAmount / 100).toFixed(2),
+          platform_fee_usd: ((l.price_usd_cents - sellerAmount) / 100).toFixed(2),
+          platform_fee_pct: PLATFORM_FEE_PCT,
           brl_rate: brl,
         };
       });
@@ -61,12 +67,16 @@ export default async function handler(req, res) {
       if (arr.length > 0) {
         suggested = Math.round(arr.reduce(function(s, x) { return s + x.price_usd_cents; }, 0) / arr.length);
       }
+      const sellerAmount = Math.round(suggested * (1 - PLATFORM_FEE_PCT / 100));
       return res.json({
         card_key: card_key,
         rarity: rarity,
         suggested_usd_cents: suggested,
         suggested_usd: (suggested / 100).toFixed(2),
         suggested_brl: ((suggested / 100) * brl).toFixed(2),
+        seller_amount_usd: (sellerAmount / 100).toFixed(2),
+        platform_fee_usd: ((suggested - sellerAmount) / 100).toFixed(2),
+        platform_fee_pct: PLATFORM_FEE_PCT,
         brl_rate: brl,
         sales_count: arr.length,
       });
@@ -109,6 +119,8 @@ export default async function handler(req, res) {
       const brl = await usdToBrl();
       const priceUsdCents = listing.price_usd_cents;
       const priceBrlCents = Math.round((priceUsdCents / 100) * brl * 100);
+      const sellerAmountCents = Math.round(priceUsdCents * (1 - PLATFORM_FEE_PCT / 100));
+      const platformFeeCents = priceUsdCents - sellerAmountCents;
       await sb('uft_market_listings?id=eq.' + listingId, {
         method: 'PATCH',
         body: JSON.stringify({ status: 'sold', sold_at: new Date().toISOString() }),
@@ -127,9 +139,21 @@ export default async function handler(req, res) {
           usd_to_brl: brl,
           seller_hash: listing.seller_hash,
           buyer_hash: buyerHash,
+          seller_amount_cents: sellerAmountCents,
+          platform_fee_cents: platformFeeCents,
+          platform_fee_pct: PLATFORM_FEE_PCT,
         }]),
       });
-      return res.json({ ok: true, listing: listing, brl: brl, price_usd_cents: priceUsdCents, price_brl_cents: priceBrlCents });
+      return res.json({
+        ok: true,
+        listing: listing,
+        brl: brl,
+        price_usd_cents: priceUsdCents,
+        price_brl_cents: priceBrlCents,
+        seller_amount_cents: sellerAmountCents,
+        platform_fee_cents: platformFeeCents,
+        platform_fee_pct: PLATFORM_FEE_PCT,
+      });
     }
     return res.status(400).json({ error: 'Ação inválida.' });
   } catch (e) {
